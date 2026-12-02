@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#2d6cdf">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>트레이싱 스케치</title>
+<style>
+:root{--bg:#fff;--ui:#f2f2f2;--tx:#111;--ac:#2d6cdf;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--ui:#26262a;--tx:#eee}}
+:root[data-theme="dark"]{--ui:#26262a;--tx:#eee}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);font-family:system-ui,-apple-system,sans-serif;color:var(--tx)}
+#stage{position:fixed;inset:0;touch-action:none;background:#fff}
+#wrap{position:absolute;left:0;top:0;transform-origin:0 0}
+#cv{display:block}
+#vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}
+#grid{position:absolute;inset:0;pointer-events:none}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#888;text-align:center;padding:24px;pointer-events:none;line-height:1.6}
+#bar{position:fixed;left:0;right:0;bottom:0;background:var(--ui);padding:8px 8px calc(8px + env(safe-area-inset-bottom,0px));display:flex;gap:6px;justify-content:space-around;z-index:5}
+#bar.hide{display:none}
+#file{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:0}
+button,label.b{position:relative;overflow:hidden;flex:1;border:0;border-radius:10px;background:transparent;color:var(--tx);font-size:12px;padding:6px 2px;text-align:center;cursor:pointer}
+button span,label.b span{display:block;font-size:20px}
+.on{background:var(--ac)!important;color:#fff!important}
+#panel{position:fixed;left:8px;right:8px;bottom:calc(76px + env(safe-area-inset-bottom,0px));background:var(--ui);border-radius:14px;padding:12px 16px;z-index:6;display:none}
+#panel label{display:flex;align-items:center;gap:10px;font-size:13px;margin:6px 0}
+#panel label b{width:64px;font-weight:500}
+#panel input{flex:1}
+#unlock{position:fixed;right:12px;top:calc(12px + env(safe-area-inset-top,0px));z-index:9;display:none;background:var(--ui);width:48px;height:48px;border-radius:24px;flex:none;opacity:.6}
+</style>
+</head>
+<body>
+<div id="stage"><video id="vid" autoplay playsinline muted></video><div id="wrap"><canvas id="cv"></canvas><div id="grid"></div></div>
+<div id="empty">아래 「사진」을 눌러<br>그릴 그림을 불러오세요</div></div>
+<button id="unlock">🔓</button>
+<div id="panel">
+<label><b>모드</b><button id="mode" style="flex:1;background:var(--bg);padding:8px">연필 스케치</button></label>
+<label><b>선 진하기</b><input id="con" type="range" min="0.5" max="3" step="0.05" value="1.4"></label>
+<label><b>세부 정도</b><input id="det" type="range" min="2" max="40" step="1" value="10"></label>
+<label><b>흐리게</b><input id="opa" type="range" min="0.1" max="1" step="0.05" value="1"></label>
+</div>
+<div id="bar">
+<label class="b"><span>📷</span>사진<input id="file" type="file" accept="image/*"></label>
+<button id="bSet"><span>🎛️</span>조절</button>
+<button id="bGrid"><span>▦</span>격자</button>
+<button id="bFlip"><span>⇋</span>반전</button>
+<button id="bFit"><span>⤢</span>맞춤</button>
+<button id="bCam"><span>📹</span>카메라</button>
+<button id="bLock"><span>🔒</span>잠금</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),wrap=$('wrap'),stage=$('stage');
+let W=0,H=0,orig=null,gray=null;
+let T={x:0,y:0,s:1,r:0,f:1},locked=false,mode=0,gridN=0;
+const modes=['연필 스케치','흑백','원본 컬러'];
+function apply(){wrap.style.transform='translate('+T.x+'px,'+T.y+'px) rotate('+T.r+'rad) scale('+(T.s*T.f)+','+T.s+')'}
+function fit(){if(!W)return;const s=Math.min(innerWidth/W,(innerHeight-80)/H);T={x:(innerWidth-W*s)/2,y:(innerHeight-80-H*s)/2,s:s,r:0,f:T.f};
+ if(T.f<0)T.x+=W*s;apply()}
+function blur(src,r){const n=W*H,a=new Float32Array(n),b=new Float32Array(n);
+ for(let i=0;i<n;i++)a[i]=src[i];
+ for(let p=0;p<2;p++){
+  for(let y=0;y<H;y++){let sum=0,o=y*W;for(let x=-r;x<=r;x++)sum+=a[o+Math.min(W-1,Math.max(0,x))];
+   for(let x=0;x<W;x++){b[o+x]=sum/(2*r+1);sum+=a[o+Math.min(W-1,x+r+1)]-a[o+Math.max(0,x-r)]}}
+  for(let x=0;x<W;x++){let sum=0;for(let y=-r;y<=r;y++)sum+=b[Math.min(H-1,Math.max(0,y))*W+x];
+   for(let y=0;y<H;y++){a[y*W+x]=sum/(2*r+1);sum+=b[Math.min(H-1,y+r+1)*W+x]-b[Math.max(0,y-r)*W+x]}}}
+ return a}
+function render(){if(!orig)return;
+ const c=+$('con').value,d=+$('det').value,out=ctx.createImageData(W,H),o=out.data,od=orig.data;
+ cv.style.opacity=$('opa').value;
+ if(mode===2){o.set(od);ctx.putImageData(out,0,0);return}
+ let g=gray;
+ if(mode===0){const bl=blur(gray,d);g=new Float32Array(W*H);
+  for(let i=0;i<g.length;i++)g[i]=Math.min(255,gray[i]*255/(256-bl[i]))}
+ for(let i=0;i<g.length;i++){let v=(g[i]-128)*c+128+(c-1)*(mode===0?40:0);v=v<0?0:v>255?255:v;
+  o[i*4]=o[i*4+1]=o[i*4+2]=v;o[i*4+3]=255}
+ ctx.putImageData(out,0,0)}
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const img=new Image();img.onerror=()=>alert('이 사진 형식은 열 수 없어요. JPG 또는 PNG로 시도해 주세요.');
+ img.onload=()=>{const m=1400,k=Math.min(1,m/Math.max(img.width,img.height));
+  W=cv.width=Math.round(img.width*k);H=cv.height=Math.round(img.height*k);
+  ctx.drawImage(img,0,0,W,H);orig=ctx.getImageData(0,0,W,H);gray=new Float32Array(W*H);
+  for(let i=0;i<gray.length;i++)gray[i]=.299*orig.data[i*4]+.587*orig.data[i*4+1]+.114*orig.data[i*4+2];
+  $('empty').style.display='none';T.f=1;fit();render();wake();e.target.value=''};
+ const fr=new FileReader();fr.onload=()=>{img.src=fr.result};fr.onerror=()=>alert('파일을 읽지 못했어요.');fr.readAsDataURL(f)};
+['con','det','opa'].forEach(id=>$(id).oninput=render);
+$('mode').onclick=()=>{mode=(mode+1)%3;$('mode').textContent=modes[mode];render()};
+$('bSet').onclick=()=>{const p=$('panel');const v=p.style.display==='block';p.style.display=v?'none':'block';$('bSet').classList.toggle('on',!v)};
+$('bGrid').onclick=()=>{gridN=[0,3,4,6,8][([0,3,4,6,8].indexOf(gridN)+1)%5];const g=$('grid');
+ g.style.background=gridN?'linear-gradient(to right,rgba(255,0,0,.55) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,0,0,.55) 1px,transparent 1px)':'none';
+ g.style.backgroundSize=gridN?(100/gridN)+'% '+(100/gridN*W/H)+'%':'auto';
+ if(gridN){g.style.backgroundSize=(100/gridN)+'% '+(W/gridN)+'px'}
+ $('bGrid').classList.toggle('on',!!gridN)};
+$('bFlip').onclick=()=>{if(!W)return;const cx=innerWidth/2;T.f*=-1;T.x=2*cx-T.x;T.r=-T.r;fit()};
+$('bFit').onclick=fit;
+function setLock(v){locked=v;$('bar').classList.toggle('hide',v);$('unlock').style.display=v?'block':'none';$('panel').style.display='none';$('bSet').classList.remove('on')}
+$('bLock').onclick=()=>setLock(true);$('unlock').onclick=()=>setLock(false);
+function toast(t){let d=document.getElementById('tt');if(!d){d=document.createElement('div');d.id='tt';d.style.cssText='position:fixed;left:12px;right:12px;top:60px;z-index:99;background:#b00020;color:#fff;padding:12px;border-radius:10px;font-size:13px';d.onclick=()=>d.remove();document.body.appendChild(d)}d.textContent=t}
+let stream=null;
+$('bCam').onclick=async()=>{
+ if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;$('vid').style.display='none';wrap.style.mixBlendMode='normal';$('bCam').classList.remove('on');return}
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+  $('vid').srcObject=stream;$('vid').style.display='block';wrap.style.mixBlendMode='multiply';$('bCam').classList.add('on');wake()}
+ catch(e){toast('카메라 오류: '+e.name+' / '+e.message);alert('카메라를 켤 수 없어요. 브라우저의 카메라 권한을 허용해 주세요. 앱 안에서 안 되면 링크를 크롬이나 사파리에서 직접 열어 보세요.')}};
+const P=new Map();
+stage.addEventListener('pointerdown',e=>{if(locked)return;stage.setPointerCapture(e.pointerId);P.set(e.pointerId,{x:e.clientX,y:e.clientY})});
+stage.addEventListener('pointermove',e=>{if(locked||!P.has(e.pointerId))return;
+ const old=[...P.values()].map(p=>({...p}));P.set(e.pointerId,{x:e.clientX,y:e.clientY});const nw=[...P.values()];
+ if(nw.length===1){T.x+=nw[0].x-old[0].x;T.y+=nw[0].y-old[0].y}
+ else if(nw.length>=2){const[a,b]=old,[c,d]=nw;
+  const ds=Math.hypot(d.x-c.x,d.y-c.y)/Math.hypot(b.x-a.x,b.y-a.y)||1;
+  let dr=Math.atan2(d.y-c.y,d.x-c.x)-Math.atan2(b.y-a.y,b.x-a.x);
+  const co={x:(a.x+b.x)/2,y:(a.y+b.y)/2},cn={x:(c.x+d.x)/2,y:(c.y+d.y)/2};
+  const cs=Math.cos(dr),sn=Math.sin(dr),vx=co.x-T.x,vy=co.y-T.y;
+  T.x=cn.x-ds*(cs*vx-sn*vy);T.y=cn.y-ds*(sn*vx+cs*vy);T.s*=ds;T.r+=dr}
+ apply()});
+['pointerup','pointercancel'].forEach(t=>stage.addEventListener(t,e=>P.delete(e.pointerId)));
+let wl=null;async function wake(){try{wl=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&W)wake()});
+addEventListener('resize',fit);
+if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+</script>
+</body>
+</html>
